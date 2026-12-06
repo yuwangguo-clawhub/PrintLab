@@ -200,6 +200,10 @@ def parser():
     r = sub.add_parser("reconcile")
     r.add_argument("project")
     r.add_argument("job")
+    ab = sub.add_parser("abort-dispatch", help="Abort a Studio dispatch whose UI send never happened (expired window, no matching printer task)")
+    ab.add_argument("project")
+    ab.add_argument("job")
+    ab.add_argument("--note", required=True)
     sub.add_parser("status")
     sub.add_parser("materials", help="Read shared live filament quantities; never resets the full-spool baseline")
     route = sub.add_parser('dispatch-plan', help='Read-only route advice before configuring permissions; never sends')
@@ -430,6 +434,9 @@ def main(argv=None):
         elif a.command == "reconcile":
             with core.lock("printer"):
                 result = bambuddy.reconcile(a.project, a.job)
+        elif a.command == "abort-dispatch":
+            from . import official
+            result = official.abort_unsent(a.project, a.job, a.note)
         elif a.command == "status":
             result = {"device": bambuddy.device(), "projects": core.list_projects()}
         elif a.command == "materials":

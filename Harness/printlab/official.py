@@ -168,6 +168,55 @@ def profile_title_archive_match(jd, job, receipt, live, client):
         return None
 
 
+def abort_unsent(pid, jid, note):
+    """Abort a Studio handoff whose UI send never happened; no device writes.
+
+    Only allowed with positive evidence: window expired, the ledger never
+    recorded a send, and a fresh live read shows no matching printer task.
+    """
+    if not isinstance(note, str) or not note.strip():
+        raise core.WorkflowError('Record why this unsent dispatch is being aborted')
+    with core.lock('printer'):
+        p, jd = core.project_path(pid), core.job_path(pid, jid)
+        job = core.read_json(jd/'job.json')
+        receipt = core.read_json(jd/'dispatch.json')
+        if (job.get('state') != 'dispatching' or receipt.get('state') != 'awaiting_ui_send'
+                or receipt.get('command_sent') is not False or receipt.get('job_id') != jid):
+            raise core.WorkflowError('Only a never-sent Studio dispatch can be aborted this way')
+        try:
+            deadline = dt.datetime.fromisoformat(receipt['send_deadline'])
+            if (dt.datetime.now(dt.timezone.utc) - deadline).total_seconds() < 0:
+                raise core.WorkflowError('Send window still open; wait it out or reconcile after it closes')
+        except (KeyError, TypeError, ValueError):
+            raise core.WorkflowError('Dispatch receipt lacks a valid send deadline')
+        client = bambuddy.Client()
+        try:
+            live = client.get(f"printers/{job['printer_id']}/status")
+            age = bambuddy.telemetry_age(live)
+            fresh = live.get('connected') is True and age is not None and age <= 30
+            matching = Path(str(live.get('current_print') or '')).name in {jid, jid+'.gcode', jid+'.gcode.3mf'}
+        finally:
+            client.close()
+        if not fresh:
+            raise core.WorkflowError('Printer telemetry not fresh; cannot prove the task was never sent')
+        if matching:
+            raise core.WorkflowError('Printer is running this task; reconcile instead of aborting')
+        receipt.update(state='aborted_unsent', aborted_at=core.now(), abort_note=note.strip())
+        core.write_json(jd/'dispatch.json', receipt)
+        job.update(state='cancelled', updated_at=core.now(),
+                   reconciliation={'state':'aborted_unsent',
+                                   'message':'发送窗口内未点击发送，任务从未上机；已按用户决定放弃。'})
+        core.write_json(jd/'job.json', job)
+        if core.is_current_attempt(p, job):
+            row = core.read_json(p/'project.json')
+            row.update(status='cancelled', updated_at=core.now())
+            core.write_json(p/'project.json', row)
+        return {'job_id':jid, 'state':'cancelled', 'dispatch_state':'aborted_unsent',
+                'evidence':{'send_deadline':receipt['send_deadline'], 'command_sent':False,
+                            'live_device_state':live.get('state'), 'matching_task':False},
+                'note':note.strip()}
+
+
 def reconcile(pid,jid,client=None):
     p,jd=core.project_path(pid),core.job_path(pid,jid)
     job,receipt=core.read_json(jd/'job.json'),core.read_json(jd/'dispatch.json')

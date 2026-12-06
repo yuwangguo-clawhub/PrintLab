@@ -76,7 +76,7 @@ def inspect(jd, job, *, timeout=90):
             raise core.WorkflowError('打印文件与登记 SHA-256 不符')
         model = artifact_model(snapshot, job)
         # Empty home/cwd prevent dotenv and user runtime configuration leaking in.
-        env = {k: v for k, v in os.environ.items() if k.upper() in {'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC'}}
+        env = {k: v for k, v in os.environ.items() if k.upper() in {'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC'} or k.startswith('KIMI_DESKTOP_')}
         env.update(HOME=temporary, USERPROFILE=temporary, TMP=temporary, TEMP=temporary, TMPDIR=temporary,
                    MCP_TRANSPORT='stdio')
         options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == 'win32' else {'start_new_session': True}

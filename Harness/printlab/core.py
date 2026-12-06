@@ -176,6 +176,17 @@ def summary(p):
                 model_url=artifact_url(p, rev, "Exports", "model.glb"),
                 dimensions_mm=build.get("dimensions_mm"),
                 verification=build.get("checks", {}), shop=shop.project_summary(data["id"]))
+    # 可选的总装配预览：project.json 里 preview.model / preview.cover 指向项目内文件，
+    # 存在时优先于单版本预览（用于壳体+表盘等多版本合起来的装配展示）。
+    preview = data.get("preview")
+    if isinstance(preview, dict):
+        for key, url_key in (("cover", "cover_url"), ("model", "model_url")):
+            rel = preview.get(key)
+            if not isinstance(rel, str) or not rel:
+                continue
+            candidate = (p / rel).resolve()
+            if candidate.is_file() and candidate.is_relative_to(p.resolve()):
+                data[url_key] = file_url(data["id"], rel)
     return data
 
 

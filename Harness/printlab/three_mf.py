@@ -1,7 +1,8 @@
 """Conservative local multipart 3MF geometry input, never an author print package.
 
-Only the core mesh/assembly subset and explicit object/part extruder assignments
-are accepted. Painted triangles, textures, external components and all author
+Only the core mesh/assembly subset, explicit object/part extruder assignments
+and one controlled plate routing (explicit logical extruder map, plate 1) are
+accepted. Painted triangles, textures, external components and all author
 printer/process/project settings require a separate reviewed import path.
 """
 import collections
@@ -118,10 +119,50 @@ def inspect(path, filament_count):
             if built & instance:
                 raise core.WorkflowError('Reused mesh instances need reviewed per-instance filament mapping')
             built.update(instance)
-        if settings.tag!='config' or any(c.tag!='object' for c in settings):
-            raise core.WorkflowError('Controlled model_settings may contain only explicit object/part assignments')
+        if settings.tag!='config' or any(c.tag not in {'object','plate'} for c in settings):
+            raise core.WorkflowError('Controlled model_settings may contain only explicit object/part assignments and one controlled plate routing')
+        plates=settings.findall('plate')
+        if len(plates)>1:
+            raise core.WorkflowError('Controlled model_settings supports at most one plate routing')
+        if plates:
+            meta={};instances=[]
+            for child in plates[0]:
+                if child.tag=='metadata':
+                    if set(child.attrib)!={'key','value'} or child.get('key') in meta:
+                        raise core.WorkflowError('Unsafe or duplicate plate routing field')
+                    meta[child.get('key')]=child.get('value')
+                elif child.tag=='model_instance':
+                    inst={}
+                    for m in child:
+                        if m.tag!='metadata' or set(m.attrib)!={'key','value'} or m.get('key') in inst:
+                            raise core.WorkflowError('Unsafe or duplicate plate instance field')
+                        inst[m.get('key')]=m.get('value')
+                    instances.append(inst)
+                else:
+                    raise core.WorkflowError('Unsupported plate routing content')
+            if set(meta)-{'plater_id','plater_name','locked','filament_map_mode','filament_maps','filament_volume_maps'}:
+                raise core.WorkflowError('Unsupported plate routing metadata')
+            if meta.get('plater_id')!='1' or meta.get('locked')!='false' or meta.get('filament_map_mode') not in {'Manual','Auto For Flush'}:
+                raise core.WorkflowError('Plate routing must target plate 1, unlocked, with an explicit reviewed map mode')
+            maps=meta.get('filament_maps','').split();vols=meta.get('filament_volume_maps','').split()
+            try:
+                map_vals=[int(v) for v in maps];vol_vals=[int(v) for v in vols]
+            except ValueError:
+                raise core.WorkflowError('Plate routing maps must be integers') from None
+            if len(map_vals)!=filament_count or len(vol_vals)!=filament_count or any(v<1 for v in map_vals) or any(v!=0 for v in vol_vals):
+                raise core.WorkflowError('Plate routing must assign every filament profile a positive logical extruder with zero volume map')
+            build_ids=[int(item.attrib['objectid']) for item in build]
+            if sorted(int(i.get('object_id',-1)) for i in instances)!=sorted(build_ids):
+                raise core.WorkflowError('Plate routing instances must cover exactly the build items')
+            if any(i.get('instance_id')!='0' for i in instances) or len({i.get('identify_id') for i in instances})!=len(instances):
+                raise core.WorkflowError('Plate routing instances must be the first instance with unique identities')
+            try:
+                if any(int(i.get('identify_id',''))<0 for i in instances):
+                    raise core.WorkflowError('Plate routing instance identities must be non-negative integers')
+            except ValueError:
+                raise core.WorkflowError('Plate routing instance identities must be non-negative integers') from None
         assignments={}
-        for obj in settings:
+        for obj in settings.findall('object'):
             oid=int(obj.attrib['id'])
             if set(obj.attrib)!={'id'} or oid not in objects:
                 raise core.WorkflowError('Invalid model_settings object')
